@@ -2,6 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import open from 'open';
 import express from 'express';
+import os from 'os';
 import confirm from '@inquirer/confirm';
 
 import { Flags } from '@oclif/core';
@@ -35,9 +36,25 @@ const reformatTwilioPns = (twilioResponse: IncomingPhoneNumberInstance[]) => {
     }
 }
 
-const generateRandomPhoneName = () => {
-    let rand = Math.random().toString().substring(2, 6)
-    return `dev-phone-${rand}`;
+const sanitizeTag = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').slice(0, 24);
+
+const getUserTag = (profile: any) => {
+    const envTag = process.env.TWILIO_DEV_PHONE_USER_TAG;
+    if (envTag && envTag.trim() !== '') return sanitizeTag(envTag);
+    try {
+        const fromProfile = profile?.id || profile?.profileId || profile?.username || profile?.name;
+        if (fromProfile) return sanitizeTag(String(fromProfile));
+    } catch (e) {}
+    try {
+        const user = os.userInfo()?.username;
+        if (user) return sanitizeTag(user);
+    } catch (e) {}
+    return 'user';
+};
+
+const generateRandomPhoneName = (prefix: string) => {
+    const rand = Math.random().toString().substring(2, 6);
+    return `${prefix}-${rand}`;
 }
 
 class DevPhoneServer extends TwilioClientCommand {
@@ -49,7 +66,8 @@ class DevPhoneServer extends TwilioClientCommand {
         this.jwt = null;
         this.apikey = {};
         this.twimlApp = {};
-        this.devPhoneName = generateRandomPhoneName();
+        this.userPrefix = 'dev-phone';
+        this.devPhoneName = 'dev-phone';
         this.voiceUrl = null;
         this.smsUrl = null;
         this.voiceOutboundUrl = null;
@@ -57,6 +75,10 @@ class DevPhoneServer extends TwilioClientCommand {
 
     async run() {
         await super.run();
+
+        // Build a user-specific prefix and use it for this run's resource names
+        this.userPrefix = sanitizeTag(`dev-phone-${getUserTag(this.currentProfile)}`);
+        this.devPhoneName = generateRandomPhoneName(this.userPrefix);
 
         const props = this.parseProperties() || {};
         await this.validatePropsAndFlags(props, this.flags)
@@ -86,7 +108,7 @@ class DevPhoneServer extends TwilioClientCommand {
 
         if (isDeletingAll()) {
             const deleteAllConfirmation = await confirm({
-                message: "Do you want to delete all of the dev phone resources on your Twilio account? This may interfere with other instances of the Dev Phone.",
+                message: `Do you want to delete all dev-phone resources for '${this.userPrefix}' on your Twilio account? This only affects resources created by this user prefix.`, 
                 default: false
             })
             if(deleteAllConfirmation){
@@ -310,7 +332,7 @@ class DevPhoneServer extends TwilioClientCommand {
         try {
             const functionServices = await this.twilioClient.serverless.v1.services.list()
             const devPhoneFunctionServices = functionServices.filter((functionServices: ServerlessServiceInstance) => {
-            return functionServices.friendlyName !== null && functionServices.friendlyName.startsWith('dev-phone')
+            return functionServices.friendlyName !== null && functionServices.friendlyName.startsWith(this.userPrefix)
         })
 
         if(devPhoneFunctionServices.length > 0) {
@@ -455,7 +477,7 @@ class DevPhoneServer extends TwilioClientCommand {
             try {
                 const keys = await this.twilioClient.keys.list()
                 const devPhoneKeys = keys.filter((key: KeyInstance) => {
-                    return key.friendlyName !== null && key.friendlyName.startsWith('dev-phone')
+                    return key.friendlyName !== null && key.friendlyName.startsWith(this.userPrefix)
                 })
 
                 if(devPhoneKeys.length > 0) {
@@ -509,7 +531,7 @@ class DevPhoneServer extends TwilioClientCommand {
         try {
             const applications = await this.twilioClient.applications.list()
             const devPhoneApps = applications.filter((twimlApp: ApplicationInstance) => {
-                return twimlApp.friendlyName !== null && twimlApp.friendlyName.startsWith('dev-phone')
+                return twimlApp.friendlyName !== null && twimlApp.friendlyName.startsWith(this.userPrefix)
             })
 
             if(devPhoneApps.length > 0) {
@@ -596,7 +618,7 @@ class DevPhoneServer extends TwilioClientCommand {
         try {
             const syncServices = await this.twilioClient.sync.v1.services.list()
             const devPhoneSyncServices = syncServices.filter((syncService: SyncServiceInstance) => {
-                return syncService.friendlyName !== null && syncService.friendlyName.startsWith('dev-phone')
+                return syncService.friendlyName !== null && syncService.friendlyName.startsWith(this.userPrefix)
             })
 
             if(devPhoneSyncServices.length > 0) {
@@ -655,7 +677,7 @@ class DevPhoneServer extends TwilioClientCommand {
         try {
             const convoServices = await this.twilioClient.conversations.v1.services.list()
             const devPhoneConvoServices = convoServices.filter((convoService: SyncServiceInstance) => {
-                return convoService.friendlyName !== null && convoService.friendlyName.startsWith('dev-phone')
+                return convoService.friendlyName !== null && convoService.friendlyName.startsWith(this.userPrefix)
             })
 
             if(devPhoneConvoServices.length > 0) {
@@ -675,7 +697,10 @@ class DevPhoneServer extends TwilioClientCommand {
             const pns = await this.twilioClient.incomingPhoneNumbers.list()
 
             const numbersDevPhone = pns.filter((pn: IncomingPhoneNumberInstance) => {
-              return pn.smsUrl.startsWith('https://dev-phone') && pn.voiceUrl.startsWith('https://dev-phone')
+              return (
+                pn.smsUrl && pn.smsUrl.startsWith(`https://${this.userPrefix}`) &&
+                pn.voiceUrl && pn.voiceUrl.startsWith(`https://${this.userPrefix}`)
+              )
             });
 
             if (numbersDevPhone.length > 0) {
